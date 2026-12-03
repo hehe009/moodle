@@ -32,6 +32,18 @@ use stdClass;
  * @license   http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class category_condition extends condition {
+
+    /**
+     * Key used within a stored set reference filtercondition to record the original, pre-restore
+     * question category id while its restore id mapping is still unresolved.
+     *
+     * This is a restore-only marker: it is written by {@see self::restore_filtercondition()} and
+     * removed again by
+     * {@see \core_question\question_reference_manager::resolve_unmapped_category_markers()} in
+     * the restore's final task, once every category relocation/merge has run.
+     */
+    public const UNMAPPED_CATEGORYID_KEY = 'unmappedcategoryid';
+
     /** @var \stdClass The course record. */
     protected $course;
 
@@ -331,6 +343,25 @@ class category_condition extends condition {
             || !has_capability('moodle/question:useall', $questionscontext)
         ) {
             $newcategoryid = $restorestep->get_mappingid('question_category', $oldcategoryid);
+            if (!$newcategoryid) {
+                // The category mapping has not been resolved yet at this point in the restore -
+                // this happens for a category with no parent (pre-3.5 "top level" categories, and
+                // the "top" category itself), whose final id is only assigned later, in
+                // restore_move_module_questions_categories(), which runs in the restore's final
+                // task, after this per-activity step has already run.
+                //
+                // Leave the reference pointing at the unresolved placeholder id, but record the
+                // original category id alongside it, so the final task can complete the mapping
+                // once it exists (see restore_fix_question_set_references_context and
+                // \core_question\question_reference_manager::resolve_unmapped_category_markers()).
+                // The placeholder alone is ambiguous: it cannot distinguish a reference to the
+                // using context's own top category from a reference to a top category of a
+                // different context which the restore relocates elsewhere - e.g. an old
+                // course-context top category ("any category in this course"), which ends up in
+                // the course's default shared question bank.
+                $newcategoryid = 0;
+                $filtercondition[self::UNMAPPED_CATEGORYID_KEY] = $oldcategoryid;
+            }
             $filtercondition['filter']['category']['values'][0] = $newcategoryid;
         }
 
