@@ -281,4 +281,46 @@ final class category_condition_test extends \advanced_testcase {
 
         $this->assertEquals($mappedid, $filtercondition['filter']['category']['values'][0]);
     }
+
+    /**
+     * As {@see test_restore_filtercondition}, but the category id mapping has not been resolved
+     * yet at this point in the restore, as happens for parentless "top" categories whose final
+     * id is only assigned in the restore's final task.
+     *
+     * The filter condition must keep the placeholder category id 0, and must record the original
+     * category id under {@see category_condition::UNMAPPED_CATEGORYID_KEY}, so the final task can
+     * complete the mapping later - the placeholder alone cannot tell apart a reference to the
+     * using context's own top category from one to a top category being relocated elsewhere
+     * (e.g. an old course-context top category, "any category in this course").
+     */
+    public function test_restore_filtercondition_unresolved_mapping(): void {
+        $this->resetAfterTest();
+        $questiongenerator = $this->getDataGenerator()->get_plugin_generator('core_question');
+        $category = $questiongenerator->create_question_category();
+        $filtercondition = [
+            'filter' => [
+                'category' => [
+                    'values' => [
+                        $category->id,
+                    ],
+                ],
+            ],
+        ];
+        $setreference = (object) [
+            'questionscontextid' => $category->contextid,
+            'usingcontextid' => $category->contextid + 1,
+        ];
+        $mockstep = $this->get_mock_step($this->get_not_samesite_task());
+        $mockstep->method('get_mappingid')->willReturn(false);
+
+        $this->setAdminUser();
+
+        $condition = new category_condition();
+
+        $filtercondition = $condition->restore_filtercondition($filtercondition, $setreference, $mockstep);
+
+        $this->assertSame(0, $filtercondition['filter']['category']['values'][0]);
+        $this->assertSame($category->id, $filtercondition[category_condition::UNMAPPED_CATEGORYID_KEY]);
+        $this->assertSame("0,{$setreference->questionscontextid}", $filtercondition['cat']);
+    }
 }

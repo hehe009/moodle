@@ -5320,8 +5320,7 @@ class restore_create_categories_and_questions extends restore_structure_step {
         // Check if this is a pre 4.0 backup, then there will not be a question bank entry
         // or question version in the file. So, we need to set up that data ready to be used below.
         $restoretask = $this->get_task();
-        $before40 = $restoretask->backup_release_compare('4.0', '<') || $restoretask->backup_version_compare(20220202, '<');
-        if ($before40) {
+        if ($restoretask->backup_release_compare('4.0', '<') || $restoretask->backup_version_compare(20220202, '<')) {
             // Get the mapped category (cannot use get_new_parentid() because not
             // all the categories have been created, so it is not always available
             // Instead we get the mapping for the question->parentitemid because
@@ -5382,37 +5381,28 @@ class restore_create_categories_and_questions extends restore_structure_step {
             // Now we know we are inserting a question, we may need to insert the questionbankentry.
             if (empty($this->latestqbe->newid)) {
                 $this->latestqbe->oldid = $this->latestqbe->id;
-                $targetcategoryid = $this->get_new_parentid('question_category');
-                $qbeexistsintargetcategory = !$before40 && $DB->record_exists('question_bank_entries', [
-                    'id' => $this->latestqbe->id,
-                    'questioncategoryid' => $targetcategoryid,
-                ]);
 
-                if ($this->task->is_samesite() && $targetcategoryid && $qbeexistsintargetcategory) {
-                    $this->latestqbe->newid = $this->latestqbe->id;
+                $this->latestqbe->questioncategoryid = $this->get_new_parentid('question_category');
+                $userid = $this->get_mappingid('user', $this->latestqbe->ownerid);
+                if ($userid) {
+                    $this->latestqbe->ownerid = $userid;
                 } else {
-                    $this->latestqbe->questioncategoryid = $targetcategoryid;
-                    $userid = $this->get_mappingid('user', $this->latestqbe->ownerid);
-                    if ($userid) {
-                        $this->latestqbe->ownerid = $userid;
-                    } else {
-                        if (!$this->task->is_samesite()) {
-                            $this->latestqbe->ownerid = $this->task->get_userid();
-                        }
+                    if (!$this->task->is_samesite()) {
+                        $this->latestqbe->ownerid = $this->task->get_userid();
                     }
-
-                    // The idnumber if it exists also needs to be unique within a category or reset it to null.
-                    $idnumberconditions = [
-                        'idnumber' => $this->latestqbe->idnumber,
-                        'questioncategoryid' => $this->latestqbe->questioncategoryid,
-                    ];
-
-                    if (!empty($this->latestqbe->idnumber) && $DB->record_exists('question_bank_entries', $idnumberconditions)) {
-                        unset($this->latestqbe->idnumber);
-                    }
-
-                    $this->latestqbe->newid = $DB->insert_record('question_bank_entries', $this->latestqbe);
                 }
+
+                // The idnumber if it exists also needs to be unique within a category or reset it to null.
+                if (
+                    !empty($this->latestqbe->idnumber) && $DB->record_exists(
+                        'question_bank_entries',
+                        ['idnumber' => $this->latestqbe->idnumber, 'questioncategoryid' => $this->latestqbe->questioncategoryid]
+                    )
+                ) {
+                    unset($this->latestqbe->idnumber);
+                }
+
+                $this->latestqbe->newid = $DB->insert_record('question_bank_entries', $this->latestqbe);
                 $this->set_mapping('question_bank_entry', $this->latestqbe->oldid, $this->latestqbe->newid);
             }
 
@@ -5798,13 +5788,25 @@ class restore_move_module_questions_categories extends restore_execution_step {
                 ];
                 $params += $categoryidparams;
                 $DB->execute($sqlupdate, $params);
+            }
 
-                // As explained in {@see restore_quiz_activity_structure_step::process_quiz_question_legacy_instance()}
-                // question_set_references relating to random questions restored from old backups,
-                // which pick from context_module question_categores, will have been restored with the wrong questioncontextid.
-                // So, now, we need to find those, and updated the questioncontextid.
-                // We can only find them by picking apart the filter conditions, and seeign which categories they refer to.
-
+            // As explained in {@see restore_quiz_activity_structure_step::process_quiz_question_legacy_instance()}
+            // question_set_references relating to random questions restored from old backups,
+            // which pick from context_module question_categories, will have been restored with the wrong questionscontextid.
+            // So, now, we need to find those, and update the questionscontextid.
+            // We can only find them by picking apart the filter conditions, and seeing which categories they refer to.
+            //
+            // Note: if this module's original backup had an old-style, parentless "top level" category
+            // (pre-3.5 backups), it was merged into $top above and is NOT present in $categoryids - its
+            // original id only lives in $oldtopid. But process_quiz_question_legacy_instance() ran BEFORE
+            // this merge happened, using the category's original (pre-merge) id via a direct DB join rather
+            // than the backup id mapping table, so any set_reference for a random question that was pointing
+            // at that old top-level category will still have that original id in its filter condition, and
+            // must be matched separately against $oldtopid and redirected to $top instead.
+            //
+            // This must run even when $categoryids is empty (e.g. a bank that contained only the old
+            // top-level category and no other categories), so it is NOT gated on $categoryids.
+            if ($categoryids || $oldtopid) {
                 // We need to check all the question_set_references belonging to this context_module.
                 $references = $DB->get_records('question_set_references', ['usingcontextid' => $newcontext->newitemid]);
                 foreach ($references as $reference) {
@@ -5814,14 +5816,29 @@ class restore_move_module_questions_categories extends restore_execution_step {
                             $filtercondition,
                         );
                     }
-                    $questioncategoryid = $filtercondition['filter']['category']['values'][0];
-                    if (in_array($questioncategoryid, $categoryids)) {
+                    $questioncategoryid = $filtercondition['filter']['category']['values'][0] ?? null;
+
+                    if ($questioncategoryid !== null && $oldtopid && (int) $questioncategoryid === (int) $oldtopid) {
+                        // This reference points at the pre-merge "top level" category, which was consolidated
+                        // into $top above. Redirect it to $top's id/context rather than leaving it pointing at
+                        // the now-orphaned original category id.
+                        $filtercondition['filter']['category']['values'][0] = $top->id;
+                        $reference->questionscontextid = $newcontext->newitemid;
+                        $filtercondition['cat'] = "{$top->id},{$newcontext->newitemid}";
+                        $reference->filtercondition = json_encode($filtercondition);
+                        $DB->update_record('question_set_references', $reference);
+                    } else if (in_array($questioncategoryid, $categoryids)) {
                         // This is one of ours, update the questionscontextid and filtercondition fields.
                         $reference->questionscontextid = $newcontext->newitemid;
                         $filtercondition['cat'] = "{$questioncategoryid},{$newcontext->newitemid}";
                         $reference->filtercondition = json_encode($filtercondition);
                         $DB->update_record('question_set_references', $reference);
                     }
+                    // Anything not matched here (e.g. a reference pointing at a category that was
+                    // merged/relocated by some other restore path, such as a reused course-level
+                    // "Default for [course]" category) is caught by the unconditional final
+                    // correction pass in restore_fix_question_set_references_context, which runs
+                    // later in restore_final_task after all category relocation/merging is settled.
                 }
             }
 
@@ -5849,6 +5866,134 @@ class restore_move_module_questions_categories extends restore_execution_step {
         foreach ($categories as $category) {
             question_category_delete_safe($category);
         }
+    }
+}
+
+/**
+ * Execution step that performs a final, unconditional correction pass over every
+ * mod_quiz slot question_set_references row created by THIS restore, fixing any whose
+ * stored contextid (questionscontextid column, and the embedded filtercondition 'cat'
+ * value) still disagrees with the CURRENT, authoritative contextid of the question
+ * category it actually points at.
+ *
+ * process_quiz_question_legacy_instance() inserts these rows early in the restore with
+ * a best-effort/placeholder contextid, on the documented assumption that a later step
+ * will correct it once the referenced category reaches its final resting context.
+ * restore_move_module_questions_categories() performs that correction for categories
+ * relocated into a CONTEXT_MODULE (qbank) context, but there are other ways a category
+ * can end up somewhere other than where the placeholder assumed - e.g. a course-level
+ * "Default for [course]" category being merged into a pre-existing category elsewhere
+ * (as can happen on a same-site restore) is never revisited by that step at all, since
+ * it only scans CONTEXT_MODULE-level banks.
+ *
+ * Rather than track down and patch every individual place a category can be silently
+ * relocated/merged mid-restore, this step runs last (after
+ * restore_move_module_questions_categories and its course-level category cleanup) and
+ * simply makes sure every set reference agrees with reality at that point, regardless
+ * of which path caused it to drift.
+ *
+ * It also completes any filter condition whose category id mapping did not exist yet when
+ * the reference was first written (marked with the original category id by
+ * qbank_managecategories\category_condition::restore_filtercondition()) - by now the
+ * mappings are final, so the intended category can be resolved even when it was relocated
+ * to a different context than the using context (e.g. an old course-context "top" category
+ * merged into the course's default shared question bank).
+ *
+ * Must run after {link restore_move_module_questions_categories}, since that step is
+ * what performs most of the actual relocation this step is verifying/correcting.
+ */
+class restore_fix_question_set_references_context extends restore_execution_step {
+    /**
+     * Correct any stale contextid on this restore's mod_quiz slot question_set_references.
+     *
+     * This happens in two stages, both scoped to the quizzes of the course just restored:
+     * 1. Resolve the 'unmapped category id' markers left behind by
+     *    {@see \qbank_managecategories\category_condition::restore_filtercondition()} using the
+     *    restore's now-complete category id mappings
+     *    ({@see \core_question\question_reference_manager::resolve_unmapped_category_markers()}).
+     * 2. Sync each reference's stored contextid with the authoritative context of the category
+     *    it now points at
+     *    ({@see \core_question\question_reference_manager::fix_stale_category_context()}), which
+     *    is shared with question/cli/fix_stale_set_reference_category_context.php - that script
+     *    performs the same correction for records left over from before this fix existed.
+     */
+    protected function define_execution() {
+        global $DB;
+
+        $courseid = $this->task->get_courseid();
+
+        $cmids = $DB->get_fieldset_select(
+            'course_modules',
+            'id',
+            'course = ? AND module = (SELECT id FROM {modules} WHERE name = ?)',
+            [$courseid, 'quiz']
+        );
+        if (empty($cmids)) {
+            return;
+        }
+
+        [$insql, $inparams] = $DB->get_in_or_equal($cmids);
+        $contextids = $DB->get_fieldset_sql(
+            "SELECT ctx.id FROM {context} ctx WHERE ctx.contextlevel = ? AND ctx.instanceid {$insql}",
+            array_merge([CONTEXT_MODULE], $inparams)
+        );
+        if (empty($contextids)) {
+            return;
+        }
+
+        [$ctxinsql, $ctxinparams] = $DB->get_in_or_equal($contextids);
+        $select = "component = ? AND questionarea = ? AND usingcontextid {$ctxinsql}";
+        $params = array_merge(['mod_quiz', 'slot'], $ctxinparams);
+
+        // Stage 1: complete any filter condition whose category id mapping did not exist yet
+        // when the reference was written. Every category relocation/merge has now run, so the
+        // restore mappings can finally translate the original ids - in particular for parentless
+        // "top" categories, which are only merged into their context's final top category in
+        // restore_move_module_questions_categories(). Without the recorded original id, a
+        // reference to a relocated top category (e.g. an old course-context top category,
+        // "any category in this course") would be indistinguishable from one to the using
+        // context's own top category, and stage 2's placeholder fallback would silently
+        // rewrite it to the wrong one.
+        $restoreid = $this->get_restoreid();
+        \core_question\question_reference_manager::resolve_unmapped_category_markers(
+            $DB->get_records_select('question_set_references', $select, $params),
+            function ($oldcategoryid) use ($restoreid) {
+                // The same mapping lookup restore_structure_step::get_mappingid() performs -
+                // execution steps do not extend structure steps, so the convenience method is
+                // not available here.
+                $mapping = restore_dbops::get_backup_ids_record($restoreid, 'question_category', $oldcategoryid);
+                if ($mapping && $mapping->newitemid) {
+                    return $mapping->newitemid;
+                }
+                // A parentless course-context "top" category is never created nor re-mapped
+                // during restore: precheck cannot find a valid course-level target context on
+                // this branch, so it points the whole old bank at a fallback qbank context
+                // (recorded as this mapping's parentitemid), the sibling categories are created
+                // straight into it, and the top category is only merged implicitly - the created
+                // categories' parent is re-pointed at that context's top in
+                // restore_question_category_structure_step::after_execute(), without any mapping
+                // update. Resolve to that context's top category here.
+                if ($mapping && $mapping->parentitemid) {
+                    // Note: get_backup_ids_record() returns info already decoded (the ids
+                    // cache stores it in object form), so it must not be decoded again here.
+                    $info = $mapping->info ?? null;
+                    if ($info && empty($info->parent) && ($info->contextlevel ?? null) == CONTEXT_COURSE) {
+                        $top = \core_question\question_reference_manager::resolve_top_category_for_context(
+                            (int) $mapping->parentitemid,
+                            false
+                        );
+                        if ($top) {
+                            return $top->id;
+                        }
+                    }
+                }
+                return false;
+            }
+        );
+
+        // Stage 2: sync questionscontextid (and the embedded 'cat' value) with the
+        // authoritative context of whichever category each reference now points at.
+        \core_question\question_reference_manager::fix_stale_category_context($select, $params);
     }
 }
 
