@@ -116,6 +116,183 @@ final class lib_test extends \advanced_testcase {
         ], MUST_EXIST));
     }
 
+    /**
+     * Test for random question 'Configure question' dialog category display
+     *
+     * @covers ::mod_quiz_output_fragment_add_random_question_form
+     */
+    public function test_add_random_question_form_resolves_category_context_for_existing_slot(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        $course = $this->getDataGenerator()->create_course();
+
+        $quiz = $this->getDataGenerator()->create_module('quiz', ['course' => $course->id]);
+        $quizcm = get_coursemodule_from_instance('quiz', $quiz->id);
+
+        // A separate bank hosting a category that is not in the quiz's own bank.
+        $qbank = $this->getDataGenerator()->create_module('qbank', ['course' => $course->id]);
+        $qbankcontext = \core\context\module::instance($qbank->cmid);
+
+        $questiongenerator = $this->getDataGenerator()->get_plugin_generator('core_question');
+        $category = $questiongenerator->create_question_category(['contextid' => $qbankcontext->id]);
+        $questiongenerator->create_question('truefalse', null, ['category' => $category->id]);
+
+        $this->add_random_questions($quiz->id, 1, $category->id, 1);
+
+        $slots = $DB->get_records('quiz_slots', ['quizid' => $quiz->id], 'slot DESC', '*', 0, 1);
+        $slot = reset($slots);
+        $this->assertNotFalse($slot, 'The random question slot was not created as expected.');
+
+        $setreference = $DB->get_record('question_set_references', [
+            'component' => 'mod_quiz',
+            'questionarea' => 'slot',
+            'itemid' => $slot->id,
+        ]);
+        $this->assertNotFalse($setreference, 'The question_set_references row was not created as expected.');
+        $filtercondition = json_decode($setreference->filtercondition, true);
+        $filtercondition['cat'] = "{$category->id},{$qbankcontext->id}";
+        $setreference->filtercondition = json_encode($filtercondition);
+        $DB->update_record('question_set_references', $setreference);
+
+        $args = [
+            'quizcmid' => $quizcm->id,
+            'bankcmid' => $quizcm->id,
+            'slotid' => $slot->id,
+            'returnurl' => '/mod/quiz/edit.php',
+        ];
+
+        $html = mod_quiz_output_fragment_add_random_question_form($args);
+
+        $this->assertStringContainsString(
+            'value="' . $category->id . '"',
+            $html,
+            "Expected the slot's own category ({$category->name}) to appear as an option in the " .
+            'category picker at all.'
+        );
+    }
+
+    /**
+     * Test that an explicit bank switch overrides the slot's own bank in the 'Configure question' dialog.
+     */
+    public function test_add_random_question_form_respects_explicit_bank_switch_for_existing_slot(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        $course = $this->getDataGenerator()->create_course();
+        $quiz = $this->getDataGenerator()->create_module('quiz', ['course' => $course->id]);
+        $quizcm = get_coursemodule_from_instance('quiz', $quiz->id);
+        $quizcontext = \core\context\module::instance($quizcm->id);
+        $qbank = $this->getDataGenerator()->create_module('qbank', ['course' => $course->id]);
+        $qbankcontext = \core\context\module::instance($qbank->cmid);
+
+        $questiongenerator = $this->getDataGenerator()->get_plugin_generator('core_question');
+        $sharedcategory = $questiongenerator->create_question_category([
+            'contextid' => $qbankcontext->id,
+            'name' => 'Shared bank category',
+        ]);
+        $questiongenerator->create_question_category([
+            'contextid' => $quizcontext->id,
+            'name' => 'Quiz own category',
+        ]);
+        $questiongenerator->create_question('truefalse', null, ['category' => $sharedcategory->id]);
+
+        $this->add_random_questions($quiz->id, 1, $sharedcategory->id, 1);
+        $slots = $DB->get_records('quiz_slots', ['quizid' => $quiz->id], 'slot DESC', '*', 0, 1);
+        $slot = reset($slots);
+        $this->add_cat_to_slot_filtercondition($slot->id, $sharedcategory->id, $qbankcontext->id);
+
+        $args = [
+            'quizcmid' => $quizcm->id,
+            'bankcmid' => $quizcm->id,
+            'slotid' => $slot->id,
+            'returnurl' => '/mod/quiz/edit.php',
+        ];
+
+        // Without an explicit switch, the bank holding the slot's category is shown.
+        $html = mod_quiz_output_fragment_add_random_question_form($args);
+        $this->assertStringContainsString('Shared bank category', $html);
+        $this->assertStringNotContainsString('Quiz own category', $html);
+
+        // After the user switches to the quiz's own bank, that bank is shown.
+        $html = mod_quiz_output_fragment_add_random_question_form($args + ['bankswitched' => 1]);
+        $this->assertStringContainsString('Quiz own category', $html);
+        $this->assertStringNotContainsString('Shared bank category', $html);
+    }
+
+    /**
+     * Test that the 'Configure question' dialog falls back to the requested bank when the user cannot use the slot's bank.
+     */
+    public function test_add_random_question_form_falls_back_when_slot_bank_not_usable(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        $course = $this->getDataGenerator()->create_course();
+        $quiz = $this->getDataGenerator()->create_module('quiz', ['course' => $course->id]);
+        $quizcm = get_coursemodule_from_instance('quiz', $quiz->id);
+        $quizcontext = \core\context\module::instance($quizcm->id);
+
+        // The shared bank is in a course the teacher is not enrolled in.
+        $othercourse = $this->getDataGenerator()->create_course();
+        $qbank = $this->getDataGenerator()->create_module('qbank', ['course' => $othercourse->id]);
+        $qbankcontext = \core\context\module::instance($qbank->cmid);
+
+        $questiongenerator = $this->getDataGenerator()->get_plugin_generator('core_question');
+        $sharedcategory = $questiongenerator->create_question_category([
+            'contextid' => $qbankcontext->id,
+            'name' => 'Shared bank category',
+        ]);
+        $questiongenerator->create_question_category([
+            'contextid' => $quizcontext->id,
+            'name' => 'Quiz own category',
+        ]);
+        $questiongenerator->create_question('truefalse', null, ['category' => $sharedcategory->id]);
+
+        $this->add_random_questions($quiz->id, 1, $sharedcategory->id, 1);
+        $slots = $DB->get_records('quiz_slots', ['quizid' => $quiz->id], 'slot DESC', '*', 0, 1);
+        $slot = reset($slots);
+        $this->add_cat_to_slot_filtercondition($slot->id, $sharedcategory->id, $qbankcontext->id);
+
+        $teacher = $this->getDataGenerator()->create_and_enrol($course, 'editingteacher');
+        $this->setUser($teacher);
+
+        $html = mod_quiz_output_fragment_add_random_question_form([
+            'quizcmid' => $quizcm->id,
+            'bankcmid' => $quizcm->id,
+            'slotid' => $slot->id,
+            'returnurl' => '/mod/quiz/edit.php',
+        ]);
+
+        $this->assertStringContainsString('Quiz own category', $html);
+        $this->assertStringNotContainsString('Shared bank category', $html);
+    }
+
+    /**
+     * Add the top-level 'cat' key ("categoryid,contextid") to a slot's stored filter condition.
+     *
+     * @param int $slotid
+     * @param int $categoryid
+     * @param int $contextid
+     */
+    private function add_cat_to_slot_filtercondition(int $slotid, int $categoryid, int $contextid): void {
+        global $DB;
+
+        $setreference = $DB->get_record('question_set_references', [
+            'component' => 'mod_quiz',
+            'questionarea' => 'slot',
+            'itemid' => $slotid,
+        ], '*', MUST_EXIST);
+        $filtercondition = json_decode($setreference->filtercondition, true);
+        $filtercondition['cat'] = "{$categoryid},{$contextid}";
+        $DB->set_field('question_set_references', 'filtercondition', json_encode($filtercondition), ['id' => $setreference->id]);
+    }
+
     public function test_quiz_has_grades(): void {
         $quiz = new \stdClass();
         $quiz->grade = '100.0000';
