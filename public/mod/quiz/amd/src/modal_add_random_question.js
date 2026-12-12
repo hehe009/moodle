@@ -125,6 +125,7 @@ export default class ModalAddRandomQuestion extends Modal {
         this.loadedForm = false;
         this.slotId = 0;
         this.savedFilterCondition = null;
+        this.bankSwitched = false;
     }
 
     configure(modalConfig) {
@@ -136,6 +137,7 @@ export default class ModalAddRandomQuestion extends Modal {
         this.setSlotId(modalConfig.slotId ?? 0);
         this.setSavedFilterCondition(modalConfig.savedFilterCondition ?? null);
         this.setCourseId(modalConfig.courseId);
+        this.bankSwitched = modalConfig.bankSwitched ?? false;
 
         super.configure(modalConfig);
     }
@@ -323,6 +325,7 @@ export default class ModalAddRandomQuestion extends Modal {
                 bankcmid,
                 slotid: this.getSlotId(),
                 savedfiltercondition,
+                bankswitched: this.bankSwitched ? 1 : 0,
             }
         )
             .then((html, js) => {
@@ -343,6 +346,14 @@ export default class ModalAddRandomQuestion extends Modal {
                 return;
             })
             .then(() => {
+                // When editing an existing slot the server shows the bank holding the slot's category, which may not be
+                // the bank we asked for. Keep track of the bank that is really displayed, so that "Go back" and
+                // re-selecting the current bank in the bank switcher return to it.
+                const displayedBankCmId = this.getBody()[0].querySelector('#questionscontainer input[name="cmid"]')?.value;
+                if (displayedBankCmId) {
+                    this.bankCmId = displayedBankCmId;
+                }
+
                 // Make sure the form change checker is disabled otherwise it'll stop the user from navigating away from the
                 // page once the modal is hidden.
                 FormChangeChecker.disableAllChecks();
@@ -414,8 +425,11 @@ export default class ModalAddRandomQuestion extends Modal {
                             'showNewCategory': this.showNewCategory,
                             'slotId': this.getSlotId(),
                             'courseId': this.getCourseId(),
+                            // The user has explicitly chosen this bank, so show it rather than the bank holding the
+                            // slot's current category.
+                            'bankSwitched': true,
                         };
-                        if (e.detail.cmid === this.bankCmId) {
+                        if (String(e.detail.cmid) === String(this.bankCmId)) {
                             // We're displaying the same bank as before, keep the current filters.
                             modalConfig.savedFilterCondition = this.getSavedFilterCondition();
                         }
@@ -427,6 +441,8 @@ export default class ModalAddRandomQuestion extends Modal {
                         }
                     }
                 });
+
+                return;
             })
             .catch(Notification.exception);
     }
