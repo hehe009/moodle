@@ -2509,6 +2509,7 @@ function mod_quiz_output_fragment_switch_question_bank($args): string {
  *      returnurl {string} URL to return to after form submission.
  *      quizcmid {int} The quiz course module id the questions are being added to.
  *      bankcmid {int} The question bank course module id the questions are being added from.
+ *      bankswitched {bool} Optional. True if the user explicitly chose bankcmid via the switch bank dialogue.
  *
  * @param array $args The fragment arguments.
  * @return string The rendered mform fragment.
@@ -2517,6 +2518,7 @@ function mod_quiz_output_fragment_add_random_question_form($args) {
     global $PAGE, $OUTPUT, $DB;
 
     $slotid = clean_param($args['slotid'] ?? 0, PARAM_INT);
+    $categorycmid = clean_param($args['bankcmid'], PARAM_INT);
     if (empty($slotid)) {
         $params = $args;
     } else {
@@ -2533,6 +2535,15 @@ function mod_quiz_output_fragment_add_random_question_form($args) {
             $filterconditions,
         );
         $params = \core_question\local\bank\filter_condition_manager::filter_invalid_values($filterconditions);
+
+        // The bankcmid is the page-wide current bank, which may not be the bank holding this slot's category.
+        // Unless the user has explicitly switched banks, show the bank that actually contains the category.
+        if (!clean_param($args['bankswitched'] ?? 0, PARAM_BOOL)) {
+            $categorycontext = \core\context::instance_by_id($setreference->questionscontextid);
+            if (has_capability('moodle/question:useall', $categorycontext)) {
+                $categorycmid = $categorycontext->instanceid;
+            }
+        }
     }
 
     if (!empty($args['savedfiltercondition'])) {
@@ -2542,7 +2553,7 @@ function mod_quiz_output_fragment_add_random_question_form($args) {
 
     $extraparams = [];
     $extraparams['quizcmid'] = clean_param($args['quizcmid'], PARAM_INT);
-    $extraparams['cmid'] = clean_param($args['bankcmid'], PARAM_INT);
+    $extraparams['cmid'] = $categorycmid;
 
     // Build required parameters.
     [$contexts, $thispageurl, $cm, $pagevars, $extraparams] =
