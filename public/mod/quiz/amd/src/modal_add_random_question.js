@@ -121,6 +121,7 @@ export default class ModalAddRandomQuestion extends Modal {
         this.loadedForm = false;
         this.slotId = 0;
         this.savedFilterCondition = null;
+        this.bankSwitched = false;
     }
 
     configure(modalConfig) {
@@ -131,6 +132,7 @@ export default class ModalAddRandomQuestion extends Modal {
         this.showNewCategory = modalConfig.showNewCategory;
         this.setSlotId(modalConfig.slotId ?? 0);
         this.setSavedFilterCondition(modalConfig.savedFilterCondition ?? null);
+        this.bankSwitched = modalConfig.bankSwitched ?? false;
 
         super.configure(modalConfig);
     }
@@ -300,6 +302,7 @@ export default class ModalAddRandomQuestion extends Modal {
                 bankcmid,
                 slotid: this.getSlotId(),
                 savedfiltercondition,
+                bankswitched: this.bankSwitched ? 1 : 0,
             }
         )
             .then((html, js) => {
@@ -387,6 +390,7 @@ export default class ModalAddRandomQuestion extends Modal {
                                         'templateContext': {hidden: ModalQuizQuestionBank.showNewCategory},
                                         'showNewCategory': ModalQuizQuestionBank.showNewCategory,
                                         'slotId': ModalQuizQuestionBank.getSlotId(),
+                                        'bankSwitched': true,
                                     })
                                     .then(ModalQuizQuestionBank.destroy())
                                     .catch(Notification.exception);
@@ -411,6 +415,7 @@ export default class ModalAddRandomQuestion extends Modal {
                         'showNewCategory': this.showNewCategory,
                         'savedFilterCondition': this.getSavedFilterCondition(),
                         'slotId': this.getSlotId(),
+                        'bankSwitched': this.bankSwitched,
                     }).then(this.destroy()).catch(Notification.exception);
                 });
 
@@ -429,6 +434,7 @@ export default class ModalAddRandomQuestion extends Modal {
                             'templateContext': {hidden: this.showNewCategory},
                             'showNewCategory': this.showNewCategory,
                             'slotId': this.getSlotId(),
+                            'bankSwitched': true,
                         }).then(this.destroy()).catch(Notification.exception);
                     }
                 });
